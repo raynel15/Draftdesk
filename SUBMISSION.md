@@ -7,7 +7,7 @@
 - `VIDEO_URL.txt`
 
 ## Access
-- Live URL: [add after deploying]
+- Live URL: https://draftdesk-2lg4.onrender.com/
 - Test accounts: Alice, Ben, Carla. Pick one from the dropdown; no password.
 - Local run: `npm start`, then open http://localhost:3000 (Node 22.13+)
 
@@ -24,3 +24,5 @@ real-time collaboration.
 1. Revoke access and add a view-only role.
 2. Autosave.
 3. `.docx` import.
+
+Hosted on a free instance: the first load may take about a minute, and data resets when the service restarts or sleeps. Persistence across restarts works locally.
