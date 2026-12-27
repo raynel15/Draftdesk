@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draftdesk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 system-ui,sans-serif;background:#e9eef0;color:#18262b;display:flex;flex-wrap:wrap;min-height:100vh}
+aside{width:260px;padding:16px;background:#173f47;color:#fff}main{flex:1;min-width:300px;padding:16px;max-width:860px;margin:auto}
+button,select,input{font:inherit;padding:5px 10px;border:1px solid #9bb;border-radius:4px;background:#fff;color:#18262b}
+button{cursor:pointer}button:disabled{opacity:.5}aside select,aside>button{width:100%;margin:4px 0}
+#list button{display:block;width:100%;text-align:left;background:none;color:#fff;border:0;margin:2px 0}#list button[aria-current]{background:#2d626c}
+h4{margin:16px 0 4px}.bar{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}#title{width:100%;font-size:20px}
+#editor{background:#fff;min-height:60vh;padding:40px;font-family:Georgia,serif;overflow-wrap:anywhere}#status{min-height:1.6em}
+</style>
+<aside>
+  <h2>Draftdesk</h2>
+  <label>Signed in as (demo)<select id="user"></select></label>
+  <button id="new">New document</button>
+  <label>Import a .txt or .md file<input type="file" id="file" accept=".txt,.md" style="width:100%"></label>
+  <div id="list"></div>
+</aside>
+<main>
+  <div id="status" role="status">Create or open a document to start.</div>
+  <section id="doc" hidden>
+    <input id="title" maxlength="120" aria-label="Document title">
+    <div class="bar" id="tools">
+      <button data-c="bold"><b>Bold</b></button><button data-c="italic"><i>Italic</i></button><button data-c="underline"><u>Underline</u></button>
+      <button data-c="formatBlock" data-v="h1">Heading 1</button><button data-c="formatBlock" data-v="h2">Heading 2</button><button data-c="formatBlock" data-v="p">Normal text</button>
+      <button data-c="insertUnorderedList">Bulleted list</button><button data-c="insertOrderedList">Numbered list</button>
+      <button id="save">Save</button>
+    </div>
+    <div class="bar" id="sharing"><select id="target" aria-label="Share with"></select><button id="share">Share</button></div>
+    <div id="who"></div>
+    <div id="editor" contenteditable="true" aria-label="Document body"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let users = [], cur = null, edits = 0, saved = 0, me = 1;
+const say = text => $('status').textContent = text;
+const dirty = () => edits !== saved;
+const leave = () => !dirty() || confirm('Discard unsaved changes?');
+
+async function api(url, method = 'GET', body) {
+  const res = await fetch('/api' + url, { method, headers: { 'x-user': me }, body: body && JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { say(e.message); } };
+
+async function refresh() {
+  const docs = await api('/docs');
+  $('list').replaceChildren(...[['My documents', true], ['Shared with me', false]].flatMap(([label, mine]) => {
+    const h = document.createElement('h4'); h.textContent = label;
+    const items = docs.filter(d => (d.owner_id === me) === mine).map(d => {
+      const b = document.createElement('button');
+      b.textContent = mine ? d.title : `${d.title} (from ${d.owner})`;
+      if (cur?.id === d.id) b.setAttribute('aria-current', 'true');
+      b.onclick = guard(async () => { if (leave()) await open(d.id); });
+      return b;
+    });
+    return [h, ...(items.length ? items : [document.createTextNode('None yet')])];
+  }));
+}
+function close() { cur = null; edits = saved = 0; $('doc').hidden = true; }
+async function open(id) {
+  cur = await api('/docs/' + id); edits = saved = 0;
+  const owner = cur.owner_id === me;
+  $('doc').hidden = false; $('title').value = cur.title; $('title').disabled = !owner;
+  $('editor').innerHTML = cur.content;
+  $('sharing').hidden = !owner;
+  $('target').replaceChildren(...users.filter(u => u.id !== me).map(u => new Option(u.name, u.id)));
+  $('who').textContent = owner ? 'You own this. Shared with: ' + (cur.sharedWith.map(u => u.name).join(', ') || 'no one')
+    : `Shared with you by ${cur.owner}. You can edit.`;
+  say('Opened.'); await refresh();
+}
+async function save() {
+  const at = edits;
+  const r = await api('/docs/' + cur.id, 'PUT', { title: $('title').value, content: $('editor').innerHTML, version: cur.version });
+  cur.version = r.version; saved = at; say('Saved.'); await refresh();
+}
+$('editor').oninput = $('title').oninput = () => { edits++; say('Unsaved changes'); };
+$('editor').onpaste = e => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); };
+for (const b of document.querySelectorAll('[data-c]')) {
+  b.onmousedown = e => e.preventDefault();
+  b.onclick = () => { $('editor').focus(); document.execCommand('styleWithCSS', false, false); document.execCommand(b.dataset.c, false, b.dataset.v); };
+}
+$('save').onclick = guard(save);
+addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (cur) guard(save)(); } });
+addEventListener('beforeunload', e => { if (dirty()) e.preventDefault(); });
+$('share').onclick = guard(async () => {
+  if (dirty()) await save();
+  await api(`/docs/${cur.id}/share`, 'POST', { userId: Number($('target').value) });
+  await open(cur.id); say('Shared.');
+});
+$('new').onclick = guard(async () => { if (leave()) await open((await api('/docs', 'POST')).id); });
+$('file').onchange = guard(async () => {
+  const f = $('file').files[0]; $('file').value = '';
+  if (!f || !leave()) return;
+  if (f.size > 200_000) return say('File is over 200 KB.');
+  await open((await api('/import', 'POST', { filename: f.name, text: await f.text() })).id);
+});
+$('user').onchange = guard(async () => {
+  if (!leave()) return $('user').value = me;
+  me = Number($('user').value); localStorage.user = me; close(); say('Switched user.'); await refresh();
+});
+guard(async () => {
+  users = await api('/users');
+  $('user').replaceChildren(...users.map(u => new Option(u.name, u.id)));
+  me = Number(localStorage.user) || 1; $('user').value = me; await refresh();
+})();
+</script>
+</html>
